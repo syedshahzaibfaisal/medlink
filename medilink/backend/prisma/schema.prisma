@@ -1,0 +1,395 @@
+// ==========================================================
+// MediLink — Database Schema (PostgreSQL via Prisma)
+// ==========================================================
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+// ----------------------------------------------------------
+// ENUMS
+// ----------------------------------------------------------
+
+enum Role {
+  PATIENT
+  DOCTOR
+  HOSPITAL_ADMIN
+  ADMIN
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum VerificationStatus {
+  PENDING
+  VERIFIED
+  REJECTED
+}
+
+enum AppointmentStatus {
+  PENDING       // requested, awaiting doctor confirmation
+  CONFIRMED
+  REJECTED
+  CANCELLED
+  COMPLETED
+  NO_SHOW
+}
+
+enum AppointmentType {
+  IN_PERSON
+  VIDEO
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  FAILED
+  REFUNDED
+  NOT_REQUIRED
+}
+
+enum NotificationChannel {
+  EMAIL
+  SMS
+  PUSH
+}
+
+enum NotificationType {
+  APPOINTMENT_REQUEST
+  APPOINTMENT_CONFIRMED
+  APPOINTMENT_REJECTED
+  APPOINTMENT_REMINDER
+  APPOINTMENT_CANCELLED
+  REVIEW_REQUEST
+  PAYMENT_RECEIPT
+  SYSTEM
+}
+
+// ----------------------------------------------------------
+// CORE IDENTITY
+// ----------------------------------------------------------
+
+model User {
+  id            String   @id @default(uuid())
+  email         String   @unique
+  phone         String?  @unique
+  passwordHash  String
+  role          Role
+  isActive      Boolean  @default(true)
+  isSuspended   Boolean  @default(false)
+  emailVerified Boolean  @default(false)
+  phoneVerified Boolean  @default(false)
+  language      String   @default("en") // "en" | "ur"
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  patient       Patient?
+  doctor        Doctor?
+  hospitalAdmin HospitalStaff?
+  notifications Notification[]
+  refreshTokens RefreshToken[]
+
+  @@index([role])
+}
+
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+  revoked   Boolean  @default(false)
+}
+
+// ----------------------------------------------------------
+// PATIENT
+// ----------------------------------------------------------
+
+model Patient {
+  id           String    @id @default(uuid())
+  userId       String    @unique
+  user         User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  firstName    String
+  lastName     String
+  dob          DateTime?
+  gender       Gender?
+  city         String?
+  address      String?
+  profileImage String?
+  bloodGroup   String?
+  allergies    String?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  appointments Appointment[]
+  reviews      Review[]
+  prescriptions Prescription[]
+  payments     Payment[]
+
+  @@index([city])
+}
+
+// ----------------------------------------------------------
+// DOCTOR
+// ----------------------------------------------------------
+
+model Doctor {
+  id                 String              @id @default(uuid())
+  userId             String              @unique
+  user               User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  firstName          String
+  lastName           String
+  gender             Gender?
+  profileImage       String?
+  bio                String?
+  qualifications      String[]           // e.g. ["MBBS", "FCPS Medicine"]
+  specialization     String
+  subSpecialties     String[]
+  experienceYears    Int                 @default(0)
+  registrationNumber String              // PMC / regulatory registration number
+  verificationStatus VerificationStatus  @default(PENDING)
+  verificationDocs    String[]           // uploaded doc URLs
+  consultationFee    Decimal             @db.Decimal(10, 2)
+  videoConsultFee    Decimal?            @db.Decimal(10, 2)
+  city               String
+  address            String?
+  languagesSpoken    String[]
+  ratingAvg          Float               @default(0)
+  ratingCount        Int                 @default(0)
+  isAcceptingOnline  Boolean             @default(true)
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  hospitalLinks      DoctorHospital[]
+  schedules          Schedule[]
+  scheduleOverrides  ScheduleOverride[]
+  appointments       Appointment[]
+  reviews            Review[]
+  prescriptions      Prescription[]
+
+  @@index([specialization])
+  @@index([city])
+  @@index([verificationStatus])
+}
+
+// ----------------------------------------------------------
+// HOSPITAL / CLINIC
+// ----------------------------------------------------------
+
+model Hospital {
+  id                 String              @id @default(uuid())
+  name               String
+  description        String?
+  city               String
+  address            String
+  latitude           Float?
+  longitude          Float?
+  phone              String?
+  email              String?
+  logoUrl            String?
+  coverImageUrl      String?
+  verificationStatus VerificationStatus  @default(PENDING)
+  verificationDocs   String[]
+  ratingAvg          Float               @default(0)
+  ratingCount        Int                 @default(0)
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @updatedAt
+
+  departments        Department[]
+  doctors            DoctorHospital[]
+  staff              HospitalStaff[]
+  reviews            Review[]
+
+  @@index([city])
+}
+
+// Staff account(s) that manage a hospital's dashboard
+model HospitalStaff {
+  id         String   @id @default(uuid())
+  userId     String   @unique
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  hospitalId String
+  hospital   Hospital @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+  fullName   String
+  title      String?  // e.g. "Hospital Administrator"
+  createdAt  DateTime @default(now())
+}
+
+model Department {
+  id         String   @id @default(uuid())
+  hospitalId String
+  hospital   Hospital @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+  name       String   // e.g. Cardiology
+  description String?
+
+  @@index([hospitalId])
+}
+
+// Many-to-many: a doctor may practice at multiple hospitals/clinics
+model DoctorHospital {
+  id         String   @id @default(uuid())
+  doctorId   String
+  doctor     Doctor   @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  hospitalId String
+  hospital   Hospital @relation(fields: [hospitalId], references: [id], onDelete: Cascade)
+  departmentId String?
+
+  @@unique([doctorId, hospitalId])
+}
+
+// ----------------------------------------------------------
+// SCHEDULING
+// ----------------------------------------------------------
+
+// Recurring weekly availability, e.g. Mon 09:00-13:00 at Hospital X
+model Schedule {
+  id          String   @id @default(uuid())
+  doctorId    String
+  doctor      Doctor   @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  hospitalId  String?  // null = doctor's own clinic / virtual only
+  dayOfWeek   Int      // 0 = Sunday ... 6 = Saturday
+  startTime   String   // "09:00" (24h, local clinic time)
+  endTime     String   // "13:00"
+  slotMinutes Int      @default(15)
+  isActive    Boolean  @default(true)
+
+  @@index([doctorId, dayOfWeek])
+}
+
+// One-off overrides: doctor blocks a day off, or adds an extra slot
+model ScheduleOverride {
+  id        String   @id @default(uuid())
+  doctorId  String
+  doctor    Doctor   @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  date      DateTime @db.Date
+  isBlocked Boolean  @default(true) // true = unavailable all day
+  startTime String?
+  endTime   String?
+  reason    String?
+
+  @@index([doctorId, date])
+}
+
+// ----------------------------------------------------------
+// APPOINTMENTS
+// ----------------------------------------------------------
+
+model Appointment {
+  id              String            @id @default(uuid())
+  patientId       String
+  patient         Patient           @relation(fields: [patientId], references: [id])
+  doctorId        String
+  doctor          Doctor            @relation(fields: [doctorId], references: [id])
+  hospitalId      String?
+  scheduledStart  DateTime
+  scheduledEnd    DateTime
+  type            AppointmentType   @default(IN_PERSON)
+  status          AppointmentStatus @default(PENDING)
+  reasonForVisit  String?
+  cancelReason    String?
+  fee             Decimal           @db.Decimal(10, 2)
+  createdAt       DateTime          @default(now())
+  updatedAt       DateTime          @updatedAt
+
+  payment         Payment?
+  review          Review?
+  prescription    Prescription?
+  notifications   Notification[]
+
+  @@index([doctorId, scheduledStart])
+  @@index([patientId])
+  @@index([status])
+  // Prevents double-booking the exact same doctor slot
+  @@unique([doctorId, scheduledStart])
+}
+
+// ----------------------------------------------------------
+// PAYMENTS
+// ----------------------------------------------------------
+
+model Payment {
+  id              String        @id @default(uuid())
+  appointmentId   String        @unique
+  appointment     Appointment   @relation(fields: [appointmentId], references: [id])
+  patientId       String
+  patient         Patient       @relation(fields: [patientId], references: [id])
+  amount          Decimal       @db.Decimal(10, 2)
+  currency        String        @default("PKR")
+  status          PaymentStatus @default(PENDING)
+  provider        String?       // "stripe" | "jazzcash" | "easypaisa" etc.
+  providerRef     String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+}
+
+// ----------------------------------------------------------
+// REVIEWS  (verified = only after a COMPLETED appointment)
+// ----------------------------------------------------------
+
+model Review {
+  id            String      @id @default(uuid())
+  appointmentId String      @unique
+  appointment   Appointment @relation(fields: [appointmentId], references: [id])
+  patientId     String
+  patient       Patient     @relation(fields: [patientId], references: [id])
+  doctorId      String
+  doctor        Doctor      @relation(fields: [doctorId], references: [id])
+  hospitalId    String?
+  hospital      Hospital?   @relation(fields: [hospitalId], references: [id])
+  rating        Int         // 1-5
+  comment       String?
+  isVerified    Boolean     @default(true) // true because tied to a completed appointment
+  isFlagged     Boolean     @default(false)
+  isHidden      Boolean     @default(false) // admin moderation
+  createdAt     DateTime    @default(now())
+
+  @@index([doctorId])
+  @@index([hospitalId])
+}
+
+// ----------------------------------------------------------
+// PRESCRIPTIONS
+// ----------------------------------------------------------
+
+model Prescription {
+  id            String      @id @default(uuid())
+  appointmentId String      @unique
+  appointment   Appointment @relation(fields: [appointmentId], references: [id])
+  doctorId      String
+  doctor        Doctor      @relation(fields: [doctorId], references: [id])
+  patientId     String
+  patient       Patient     @relation(fields: [patientId], references: [id])
+  fileUrl       String?     // scanned/uploaded PDF
+  notes         String?     // structured or free-text Rx
+  createdAt     DateTime    @default(now())
+}
+
+// ----------------------------------------------------------
+// NOTIFICATIONS
+// ----------------------------------------------------------
+
+model Notification {
+  id            String              @id @default(uuid())
+  userId        String
+  user          User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  appointmentId String?
+  appointment   Appointment?        @relation(fields: [appointmentId], references: [id])
+  type          NotificationType
+  channel       NotificationChannel
+  title         String
+  body          String
+  isRead        Boolean             @default(false)
+  sentAt        DateTime?
+  createdAt     DateTime            @default(now())
+
+  @@index([userId, isRead])
+}
